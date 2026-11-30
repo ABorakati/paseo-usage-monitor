@@ -1319,12 +1319,35 @@ function classifyModelQuotaBucket(modelId: string): "gemini-5h" | "3p-5h" | null
   return null;
 }
 
+const WEEKLY_BUCKET_FOR_SESSION: Record<"gemini-5h" | "3p-5h", string> = {
+  "gemini-5h": "gemini-weekly",
+  "3p-5h": "3p-weekly",
+};
+/** Allow small server/local clock skew when checking whether a reset fits inside a 5h window. */
+const SESSION_RESET_MAX_AHEAD_MS = FIVE_HOURS_MS + 15 * 60_000;
+
+function isSessionResetTime(
+  resetTime: string | null,
+  fetchedAtMs: number,
+  weeklyResetsAt: string | null,
+): boolean {
+  if (resetTime === null) return true;
+  if (weeklyResetsAt !== null && resetTime === weeklyResetsAt) return false;
+  const resetMs = Date.parse(resetTime);
+  if (Number.isNaN(resetMs)) return false;
+  if (!Number.isNaN(fetchedAtMs) && resetMs - fetchedAtMs > SESSION_RESET_MAX_AHEAD_MS) {
+    return false;
+  }
+  return true;
+}
+
 /**
- * `retrieveUserQuotaSummary` can omit a group or report a 0% session bucket
- * while `retrieveUserQuota` holds live per-model 5-hour usage. Backfill
- * missing session buckets and prefer higher consumption when
- * `retrieveUserQuota` reports active usage, without lowering any bucket that
- * already reports higher usage.
+ * `retrieveUserQuotaSummary` can omit a group on older endpoints while
+ * `retrieveUserQuota` still reports per-model quota. Only backfill genuinely
+ * missing (`usedPercent === null`) session buckets, and ignore per-model
+ * entries that represent the weekly pool (whose reset time is >5h out or
+ * matches the weekly bucket) so a reset/low 5-hour window is never overwritten
+ * by higher weekly consumption.
  */
 export function backfillMissingSessionBuckets(
   quota: AntigravityQuota,
@@ -1333,6 +1356,16 @@ export function backfillMissingSessionBuckets(
   const root = asRecord(modelQuotaDocument);
   const rawBuckets = Array.isArray(root?.buckets) ? root.buckets : [];
   if (rawBuckets.length === 0) return quota;
+
+  const fetchedAtMs = Date.parse(quota.fetchedAt);
+  const weeklyResetsBySession = new Map<"gemini-5h" | "3p-5h", string | null>();
+  for (const [sessionId, weeklyId] of Object.entries(WEEKLY_BUCKET_FOR_SESSION) as [
+    "gemini-5h" | "3p-5h",
+    string,
+  ][]) {
+    const weekly = quota.buckets.find((bucket) => bucket.id === weeklyId);
+    weeklyResetsBySession.set(sessionId, weekly?.resetsAt ?? null);
+  }
 
   const lowestByBucket = new Map<"gemini-5h" | "3p-5h", ModelQuotaSample>();
   for (const raw of rawBuckets) {
@@ -1353,6 +1386,9 @@ export function backfillMissingSessionBuckets(
       typeof entry.resetTime === "string" && !Number.isNaN(Date.parse(entry.resetTime))
         ? entry.resetTime
         : null;
+    if (!isSessionResetTime(resetTime, fetchedAtMs, weeklyResetsBySession.get(targetId) ?? null)) {
+      continue;
+    }
     const existing = lowestByBucket.get(targetId);
     if (existing === undefined || remaining < existing.remainingFraction) {
       lowestByBucket.set(targetId, { remainingFraction: remaining, resetTime });
@@ -1367,10 +1403,10 @@ export function backfillMissingSessionBuckets(
     ...quota,
     buckets: quota.buckets.map((bucket) => {
       if (bucket.id !== "gemini-5h" && bucket.id !== "3p-5h") return bucket;
+      if (bucket.usedPercent !== null) return bucket;
       const sample = lowestByBucket.get(bucket.id);
       if (sample === undefined) return bucket;
       const sampleUsedPercent = Math.min(100, Math.max(0, (1 - sample.remainingFraction) * 100));
-      if (bucket.usedPercent !== null && sampleUsedPercent <= bucket.usedPercent) return bucket;
       return {
         ...bucket,
         usedPercent: sampleUsedPercent,
@@ -1555,9 +1591,7 @@ export async function probeAntigravityQuota(): Promise<AntigravityQuota> {
   ).catch(() => null);
   const summary = mapQuotaSummary(document, source, new Date().toISOString(), tier);
   const needsSessionCheck = summary.buckets.some(
-    (bucket) =>
-      (bucket.id === "gemini-5h" || bucket.id === "3p-5h") &&
-      (bucket.usedPercent === null || bucket.usedPercent === 0),
+    (bucket) => (bucket.id === "gemini-5h" || bucket.id === "3p-5h") && bucket.usedPercent === null,
   );
   if (!needsSessionCheck) return summary;
 

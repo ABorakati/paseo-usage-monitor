@@ -648,7 +648,7 @@ describe("mapQuotaSummary", () => {
 });
 
 describe("backfillMissingSessionBuckets", () => {
-  test("fills missing gemini-5h and upgrades 0% session buckets when retrieveUserQuota shows active usage", () => {
+  test("fills missing gemini-5h from a 5-hour retrieveUserQuota sample without overwriting present 0% buckets", () => {
     const summaryWithoutGemini = mapQuotaSummary(
       { groups: [QUOTA_SUMMARY.groups[1]] },
       SOURCE,
@@ -660,17 +660,17 @@ describe("backfillMissingSessionBuckets", () => {
         {
           modelId: "gemini-3-flash",
           remainingFraction: 0.75,
-          resetTime: "2026-11-25T04:24:52Z",
+          resetTime: "2026-08-28T22:15:00Z",
         },
         {
           modelId: "gemini-4-hydrogen-sonar",
           remainingFraction: 0.72,
-          resetTime: "2026-11-25T04:24:52Z",
+          resetTime: "2026-08-28T22:15:00Z",
         },
         {
           modelId: "claude-opus-5-5-high",
           remainingFraction: 0.5,
-          resetTime: "2026-11-25T07:24:35Z",
+          resetTime: "2026-08-28T22:50:00Z",
         },
       ],
     };
@@ -679,29 +679,114 @@ describe("backfillMissingSessionBuckets", () => {
     expect(filled.buckets[0]).toMatchObject({
       id: "gemini-5h",
       group: "Gemini Models · Google AI Pro",
-      resetsAt: "2026-11-25T04:24:52Z",
+      resetsAt: "2026-08-28T22:15:00Z",
     });
     expect(filled.buckets[0]?.usedPercent).toBeCloseTo(28, 5);
     expect(filled.buckets[1]?.usedPercent).toBeNull();
-    // 3p-5h was 0% in the summary while retrieveUserQuota reported 50% used.
-    expect(filled.buckets[2]?.usedPercent).toBeCloseTo(50, 5);
-    expect(filled.buckets[2]?.resetsAt).toBe("2026-11-25T07:24:35Z");
+    // 3p-5h was explicitly reported as 0% in the summary and must not be overwritten.
+    expect(filled.buckets[2]?.usedPercent).toBe(0);
+    expect(filled.buckets[2]?.resetsAt).toBe("2026-08-28T22:51:48Z");
   });
 
-  test("keeps summary session usage when it is already higher than retrieveUserQuota", () => {
-    const summaryWithHigherUsage = mapQuotaSummary(QUOTA_SUMMARY, SOURCE, FETCHED_AT);
-    const modelQuota = {
+  test("never overwrites a refreshed or low 5-hour summary bucket with binding weekly per-model quota", () => {
+    const summaryAfter5hReset = mapQuotaSummary(
+      {
+        groups: [
+          {
+            displayName: "Gemini Models",
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                window: "weekly",
+                resetTime: "2026-09-01T17:14:52Z",
+                remainingFraction: 0.1258,
+              },
+              {
+                bucketId: "gemini-5h",
+                window: "5h",
+                resetTime: "2026-08-28T22:58:00Z",
+                remainingFraction: 0.9775,
+              },
+            ],
+          },
+          {
+            displayName: "Claude and GPT models",
+            buckets: [
+              {
+                bucketId: "3p-weekly",
+                window: "weekly",
+                resetTime: "2026-09-02T01:53:15Z",
+                remainingFraction: 0.5,
+              },
+              {
+                bucketId: "3p-5h",
+                window: "5h",
+                remainingFraction: 1,
+              },
+            ],
+          },
+        ],
+      },
+      SOURCE,
+      FETCHED_AT,
+      "Google AI Pro",
+    );
+    const weeklyBoundModelQuota = {
       buckets: [
         {
-          modelId: "gemini-3-flash",
-          remainingFraction: 1,
-          resetTime: "2026-11-28T00:00:00Z",
+          modelId: "gemini-4-neon-medium",
+          remainingFraction: 0.1258,
+          resetTime: "2026-09-01T17:14:52Z",
+        },
+        {
+          modelId: "claude-opus-5-5-high",
+          remainingFraction: 0.5,
+          resetTime: "2026-09-02T01:53:15Z",
         },
       ],
     };
-    const merged = backfillMissingSessionBuckets(summaryWithHigherUsage, modelQuota);
-    expect(merged.buckets[0]?.usedPercent).toBeCloseTo((1 - 0.9077114) * 100, 5);
-    expect(merged.buckets[0]?.resetsAt).toBe("2026-08-28T22:11:13Z");
+
+    const merged = backfillMissingSessionBuckets(summaryAfter5hReset, weeklyBoundModelQuota);
+    expect(merged.buckets[0]?.usedPercent).toBeCloseTo(2.25, 5);
+    expect(merged.buckets[0]?.resetsAt).toBe("2026-08-28T22:58:00Z");
+    expect(merged.buckets[2]?.usedPercent).toBe(0);
+    expect(merged.buckets[2]?.resetsAt).toBeNull();
+  });
+
+  test("ignores weekly per-model entries (>5h reset) even when gemini-5h is missing from summary", () => {
+    const summaryMissing5h = mapQuotaSummary(
+      {
+        groups: [
+          {
+            displayName: "Gemini Models",
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                window: "weekly",
+                resetTime: "2026-09-01T17:14:52Z",
+                remainingFraction: 0.1258,
+              },
+            ],
+          },
+        ],
+      },
+      SOURCE,
+      FETCHED_AT,
+      "Google AI Pro",
+    );
+    const weeklyBoundModelQuota = {
+      buckets: [
+        {
+          modelId: "gemini-4-neon-medium",
+          remainingFraction: 0.1258,
+          resetTime: "2026-09-01T17:14:52Z",
+        },
+      ],
+    };
+
+    const merged = backfillMissingSessionBuckets(summaryMissing5h, weeklyBoundModelQuota);
+    expect(merged.buckets[0]?.usedPercent).toBeNull();
+    expect(merged.buckets[0]?.resetsAt).toBeNull();
   });
 
   test("returns the summary unchanged when retrieveUserQuota has no usable buckets", () => {
