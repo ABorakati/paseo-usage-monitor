@@ -1,5 +1,6 @@
 {
   "id": "usage-monitor",
+  "description": "Shows model token usage limits, balances, and history, and registers its extra providers directly into Paseo's official Usage settings.",
   "requirements": {
     "paseo": ">=0.15.0"
   }

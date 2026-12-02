@@ -40,7 +40,11 @@ import { createNodeConfigAdapters, usageConfigPath, type ConfigAdapters } from "
 
 export type LimitAlertTurnEvent = PluginLifecycleEvents["agent.turn_ended"];
 
-type TimelineItem = LimitAlertTurnEvent["timeline"][number];
+type TimelineItem =
+  | { type: "user_message"; text: string }
+  | { type: "assistant_message"; text: string }
+  | { type: "error"; message: string }
+  | { type: string };
 
 const FILE_VERSION = 1;
 const MAX_ALERTS = 50;
@@ -179,12 +183,16 @@ function providerLabelFor(agentProvider: string, model: string | null): string {
  * reports "You've hit your limit" as an assistant message on a turn that
  * otherwise completed.
  */
-function detectionFor(event: LimitAlertTurnEvent, now: Date): LimitDetection | null {
+function detectionFor(
+  event: LimitAlertTurnEvent,
+  timeline: readonly TimelineItem[],
+  now: Date,
+): LimitDetection | null {
   if (event.outcome.kind === "failed") {
     const direct = detectUsageLimit(event.outcome.error.message, now);
     if (direct) return direct;
   }
-  const last = lastSignalItem(event.timeline);
+  const last = lastSignalItem(timeline);
   if (last === null) return null;
   return last.type === "assistant_message"
     ? detectAssistantUsageLimit(last.text, now)
@@ -192,21 +200,25 @@ function detectionFor(event: LimitAlertTurnEvent, now: Date): LimitDetection | n
 }
 
 function lastSignalItem(
-  timeline: LimitAlertTurnEvent["timeline"],
+  timeline: readonly TimelineItem[],
 ): { type: "assistant_message" | "error"; text: string } | null {
   for (let index = timeline.length - 1; index >= 0; index -= 1) {
     const item: TimelineItem | undefined = timeline[index];
     if (item === undefined) continue;
-    if (item.type === "assistant_message") return { type: item.type, text: item.text };
-    if (item.type === "error") return { type: item.type, text: item.message };
+    if (item.type === "assistant_message" && "text" in item) {
+      return { type: "assistant_message", text: item.text };
+    }
+    if (item.type === "error" && "message" in item) {
+      return { type: "error", text: item.message };
+    }
   }
   return null;
 }
 
-function lastUserMessage(timeline: LimitAlertTurnEvent["timeline"]): string | null {
+function lastUserMessage(timeline: readonly TimelineItem[]): string | null {
   for (let index = timeline.length - 1; index >= 0; index -= 1) {
     const item: TimelineItem | undefined = timeline[index];
-    if (item?.type === "user_message") return item.text;
+    if (item?.type === "user_message" && "text" in item) return item.text;
   }
   return null;
 }
@@ -352,6 +364,30 @@ export function createLimitAlertService(adapters: LimitAlertAdapters): LimitAler
     }
   }
 
+  async function readTurnTimeline(
+    event: LimitAlertTurnEvent,
+    paseo: PaseoApi,
+  ): Promise<TimelineItem[]> {
+    if (event.turnId === null) return [];
+    try {
+      const handle = paseo.agents.ref(event.agent.id);
+      const page = await handle.timeline.refetch({
+        direction: "tail",
+        limit: 1,
+        wholeTurns: true,
+      });
+      const items: TimelineItem[] = [];
+      for (const entry of page.entries) {
+        if (entry.turnId === event.turnId) {
+          items.push(entry.item as TimelineItem);
+        }
+      }
+      return items;
+    } catch {
+      return [];
+    }
+  }
+
   function start(paseo: PaseoApi): void {
     timerPaseo = paseo;
     for (const alert of alerts) {
@@ -367,7 +403,8 @@ export function createLimitAlertService(adapters: LimitAlertAdapters): LimitAler
     start(paseo);
 
     const now = adapters.now();
-    const detection = detectionFor(event, now);
+    const timeline = await readTurnTimeline(event, paseo);
+    const detection = detectionFor(event, timeline, now);
     if (detection === null) return null;
 
     const model = await currentModel(paseo, event.agent.id);
@@ -395,7 +432,7 @@ export function createLimitAlertService(adapters: LimitAlertAdapters): LimitAler
       resetUrl: resetUrlFor(event.agent.provider, model),
       limitKind: limitKind ?? undefined,
       topUpUrl: topUpUrlFor(event.agent.provider, model),
-      lastUserMessage: lastUserMessage(event.timeline),
+      lastUserMessage: lastUserMessage(timeline),
       cwd: event.agent.cwd,
       title: event.agent.title,
       status: "open",

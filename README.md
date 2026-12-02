@@ -1,10 +1,10 @@
 # Usage Monitor (usage-monitor)
 
-A local Paseo plugin that answers two questions: _how much of my quota is left right now_, and _how many tokens have I burned over the last month_.
+A local Paseo plugin that answers two questions — _how much of my quota is left right now_ and _how many tokens have I burned over the last month_ — and registers its extra providers directly into Paseo's official **Usage** providers.
 
 ## What it contributes
 
-Three sidebar surfaces.
+Three sidebar surfaces plus native Paseo Usage providers.
 
 ![Usage limits dashboard](docs/images/usage-limits.png)
 
@@ -38,6 +38,8 @@ It plots **Work** (input + output tokens) by default, with Cached, Total and Cos
 
 **Usage providers** — add, edit, test and remove providers from inside the app instead of hand-writing JSON. It writes the same config file, and a key you type goes into a separate owner-only secrets file rather than into the config. The same surface installs the Claude Code status line hook, which turns the `claude-statusline` preset into a turn-by-turn feed. See [Editing providers from the app](#editing-providers-from-the-app).
 
+**Native Paseo Usage providers** — registers the plugin's non-built-in presets (DeepSeek, OpenRouter, Moonshot, Venice, Novita, DeepInfra, SiliconFlow, StepFun, Z.ai Coding Plan, Zhipu Coding Plan, MiniMax CN, xAI, Vercel AI Gateway, NanoGPT, Poe, Synthetic, Chutes, ZenMux, Claude Statusline) and any custom providers configured in `usage-limits.json` into Paseo's official Usage screen and `paseo usage ls`. Providers that Paseo already ships natively (Claude, Codex, Cursor, Grok, Kimi, MiniMax, OpenCode Go, GitHub Copilot, Antigravity) are skipped to avoid duplicate cards.
+
 ## Install
 
 > **Requires Paseo v0.15.0 or newer.**
@@ -65,6 +67,7 @@ Once running, the plugin shows up in:
 - **Composer rail** — per-provider usage pills pinned above the chat prompt input.
 - **Workspace tabs** — both panels can still be opened as full workspace tabs whenever you want via the command palette.
 - **Command palette** — `Open Usage Monitor` and `Open usage history` (open in Explorer), plus `Open Usage Monitor as workspace tab` and `Open usage history as workspace tab`.
+- **Official Paseo Usage settings & `paseo usage ls`** — non-built-in providers with detected credentials or entries in `usage-limits.json` appear alongside Paseo's built-in usage providers.
   The dashboard reads Claude Code, Codex, OpenCode, Oh My Pi, and Cursor out of the box with no configuration, discovering credentials already stored on device across JSON files and local SQLite databases. Adding anything else is done from the settings icon in the top right of the Usage Monitor surface; see [Editing providers from the app](#editing-providers-from-the-app).
 
 ### Install from source (development)

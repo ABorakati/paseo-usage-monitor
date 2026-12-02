@@ -135,7 +135,7 @@ type SourceRead =
   | { kind: "unset"; variable: string }
   /** The place exists and holds nothing: signed out, not misconfigured. */
   | { kind: "empty" }
-  | { kind: "expired"; ageMs: number };
+  | { kind: "expired"; ageMs: number; expiresAt: string };
 
 const UNAVAILABLE: SourceRead = { kind: "unavailable" };
 
@@ -199,18 +199,23 @@ function parseJsonDocument(text: string): unknown {
  * vendor whose file omits the field, or spells it a way this cannot read, must
  * not be locked out of a token that still works.
  */
-function readExpiredAge(
+interface ExpiredRead {
+  ageMs: number;
+  expiresAt: string;
+}
+
+function readExpired(
   source: { expiresAtPath?: string },
   document: unknown,
   adapters: CredentialAdapters,
-): number | null {
+): ExpiredRead | null {
   if (source.expiresAtPath === undefined) return null;
   const timestamp = readTimestampAtPath(document, source.expiresAtPath);
   if (timestamp === null) return null;
   const expiresAtMs = Date.parse(timestamp);
   if (Number.isNaN(expiresAtMs)) return null;
   const ageMs = adapters.now().getTime() - expiresAtMs;
-  return ageMs >= 0 ? ageMs : null;
+  return ageMs >= 0 ? { ageMs, expiresAt: new Date(expiresAtMs).toISOString() } : null;
 }
 
 function readJsonCredential(
@@ -223,8 +228,8 @@ function readJsonCredential(
   if (value === null) return UNAVAILABLE;
   const token = value.trim();
   if (token === "") return EMPTY;
-  const ageMs = readExpiredAge(source, document, adapters);
-  if (ageMs !== null) return { kind: "expired", ageMs };
+  const expired = readExpired(source, document, adapters);
+  if (expired !== null) return { kind: "expired", ...expired };
   return { kind: "resolved", token };
 }
 
@@ -284,8 +289,8 @@ function readSqliteCredential(
   if (value === null) return UNAVAILABLE;
   const token = value.trim();
   if (token === "") return EMPTY;
-  const ageMs = readExpiredAge(source, document, adapters);
-  if (ageMs !== null) return { kind: "expired", ageMs };
+  const expired = readExpired(source, document, adapters);
+  if (expired !== null) return { kind: "expired", ...expired };
   return { kind: "resolved", token };
 }
 
@@ -359,4 +364,55 @@ export function createCredentialResolver(
     resolvedSource: (name: string): UsageCredentialSource | undefined => resolvedFrom.get(name),
     redact,
   };
+}
+
+export interface ExpiredCredentialMatch {
+  name: string;
+  source: UsageCredentialSource;
+  expiresAt: string;
+}
+
+export interface CredentialProbeResult {
+  status: "resolved" | "expired" | "missing";
+  resolvedSources: Partial<Record<string, UsageCredentialSource>>;
+  expiredSource: ExpiredCredentialMatch | null;
+}
+
+/**
+ * Secret-free credential inspection for usage source discovery and expiry
+ * reporting. Returns only which source resolved or expired, never a token.
+ */
+export function probeCredentials(
+  credentials: UsageCredentials,
+  adapters: CredentialAdapters,
+): CredentialProbeResult {
+  const resolvedSources: Partial<Record<string, UsageCredentialSource>> = {};
+  let firstExpired: ExpiredCredentialMatch | null = null;
+
+  for (const [name, chain] of Object.entries(credentials)) {
+    let resolved: UsageCredentialSource | null = null;
+    let expired: ExpiredCredentialMatch | null = null;
+    for (const source of chain) {
+      const read = readSource(source, adapters);
+      if (read.kind === "resolved") {
+        resolved = source;
+        break;
+      }
+      if (read.kind === "expired" && expired === null) {
+        expired = { name, source, expiresAt: read.expiresAt };
+      }
+    }
+    if (resolved !== null) {
+      resolvedSources[name] = resolved;
+    } else if (expired !== null) {
+      firstExpired ??= expired;
+    } else {
+      return { status: "missing", resolvedSources, expiredSource: firstExpired };
+    }
+  }
+
+  if (firstExpired !== null) {
+    return { status: "expired", resolvedSources, expiredSource: firstExpired };
+  }
+  return { status: "resolved", resolvedSources, expiredSource: null };
 }

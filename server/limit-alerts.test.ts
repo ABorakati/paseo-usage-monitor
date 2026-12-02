@@ -19,7 +19,12 @@ const CLAUDE_QUOTA_REFUSAL = "You've hit your limit · resets 3pm (Europe/London
 
 let nowMs = NOW_MS;
 
-type TimelineItem = LimitAlertTurnEvent["timeline"][number];
+type TimelineItem =
+  | { type: "user_message"; text: string }
+  | { type: "assistant_message"; text: string }
+  | { type: "error"; message: string };
+
+let activeTimelines = new Map<string, TimelineItem[]>();
 
 interface HarnessState {
   files: Map<string, string>;
@@ -44,6 +49,8 @@ function createFakePaseo(): FakePaseo {
   const create = vi.fn<(options: Record<string, unknown>) => Promise<{ id: string }>>();
   create.mockResolvedValue({ id: "new-agent" });
   const models = new Map<string, string>();
+  activeTimelines = new Map<string, TimelineItem[]>();
+  const timelines = activeTimelines;
   const paseo = {
     agents: {
       // `ref()` carries no snapshot until it is refreshed, exactly as the real
@@ -54,6 +61,15 @@ function createFakePaseo(): FakePaseo {
         current: () => {
           const model = models.get(id);
           return model === undefined ? null : { model };
+        },
+        timeline: {
+          refetch: () =>
+            Promise.resolve({
+              entries: (timelines.get(id) ?? []).map((item) => ({
+                turnId: "turn-1",
+                item,
+              })),
+            }),
         },
       }),
       create,
@@ -153,6 +169,8 @@ function agentFor(options: EventOptions): LimitAlertTurnEvent["agent"] {
     provider: options.provider ?? "claude",
     cwd: options.cwd ?? "/work",
     title: options.title === undefined ? "Fix login" : options.title,
+    background: false,
+    metadata: {},
   };
 }
 
@@ -165,20 +183,25 @@ function timelineFor(options: EventOptions): TimelineItem[] {
 }
 
 function failedEvent(message: string, options: EventOptions = {}): LimitAlertTurnEvent {
+  const agent = agentFor(options);
+  activeTimelines.set(agent.id, timelineFor(options));
   return {
-    agent: agentFor(options),
+    agent,
     turnId: "turn-1",
     outcome: { kind: "failed", error: { message } },
-    timeline: timelineFor(options),
   };
 }
 
 function completedEvent(assistantText: string, options: EventOptions = {}): LimitAlertTurnEvent {
+  const agent = agentFor(options);
+  activeTimelines.set(agent.id, [
+    ...timelineFor(options),
+    { type: "assistant_message", text: assistantText },
+  ]);
   return {
-    agent: agentFor(options),
+    agent,
     turnId: "turn-1",
     outcome: { kind: "completed" },
-    timeline: [...timelineFor(options), { type: "assistant_message", text: assistantText }],
   };
 }
 

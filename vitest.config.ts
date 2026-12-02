@@ -13,6 +13,9 @@ export default defineConfig({
       "@getpaseo/plugin/client": fileURLToPath(
         new URL("./test-stubs/plugin-client.ts", import.meta.url),
       ),
+      "@getpaseo/plugin/server/usage": fileURLToPath(
+        new URL("./node_modules/@getpaseo/plugin/dist/server/usage.js", import.meta.url),
+      ),
       "@getpaseo/plugin/server": fileURLToPath(
         new URL("./test-stubs/plugin-server.ts", import.meta.url),
       ),

@@ -7,6 +7,7 @@ describe("index.server v0.8 entry point", () => {
     const handledNames: string[] = [];
     const eventHandlers: string[] = [];
     const registerSettings = vi.fn();
+    const usageSourceIds: string[] = [];
 
     const mockServer = {
       handle: vi.fn((contract) => {
@@ -19,6 +20,9 @@ describe("index.server v0.8 entry point", () => {
       before: vi.fn(() => () => {}),
       registerSettings,
       registerProvider: vi.fn(),
+      registerUsageSource: vi.fn((source) => {
+        usageSourceIds.push(source.id);
+      }),
     } as unknown as PluginServerContext;
 
     const cleanup = contributeServer(mockServer);
@@ -52,6 +56,14 @@ describe("index.server v0.8 entry point", () => {
     expect(registerSettings).toHaveBeenCalledWith(
       expect.objectContaining({ id: "history-view", scope: "host", version: 1 }),
     );
+
+    // Official Paseo usage sources (non-built-in presets + custom providers)
+    expect(usageSourceIds.length).toBeGreaterThanOrEqual(25);
+    expect(usageSourceIds).toContain("usage-monitor.deepseek");
+    expect(usageSourceIds).toContain("usage-monitor.venice");
+    expect(usageSourceIds).toContain("usage-monitor.zai-coding-plan");
+    expect(usageSourceIds).toContain("usage-monitor.custom");
+    expect(new Set(usageSourceIds).size).toBe(usageSourceIds.length);
 
     cleanup();
   });

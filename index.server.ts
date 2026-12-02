@@ -22,6 +22,7 @@ import {
   writeLimitAlertSettings as writeLimitAlertSettingsHandler,
   writeProvider,
 } from "./server/handlers.server";
+import { createPaseoUsageSources } from "./server/paseo-usage-sources.server";
 import { consumeCodexBankedReset, readCodexBankedReset } from "./shared/codex-reset.shared";
 import {
   cancelLimitAlertResume,
@@ -49,6 +50,9 @@ import { readUsageLimits } from "./shared/limits.shared";
 
 export default function contribute(server: PluginServerContext) {
   server.registerSettings(historyViewSettings);
+  for (const usageSource of createPaseoUsageSources()) {
+    server.registerUsageSource(usageSource);
+  }
   server.handle(readUsageLimits, readLimits);
   server.handle(readUsageHistory, readHistory);
   server.handle(readUsageConfig, readConfig);

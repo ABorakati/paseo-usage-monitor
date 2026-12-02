@@ -127,29 +127,35 @@ export function createMockClientContext(
     addSettingsScreen: () => () => {},
     addScreen: () => () => {},
     addSurface: () => () => {},
+    addSidebarView: () => () => {},
     addSidebarHeaderItem: () => () => {},
     addSidebarFooterItem: () => () => {},
     addSidebarItem: () => () => {},
     addAgentPanel: () => () => {},
     addFilePanel: () => () => {},
     addWorkspacePanel: () => () => {},
+    addWorkspaceRowBadgeItem: () => () => {},
     addCommandCenterItem: () => () => {},
     addSlashCommand: () => () => {},
     addAttachmentSource: () => () => {},
+    addComposerItem: () => () => {},
+    addNewWorkspaceItem: () => () => {},
     addTheme: () => () => {},
     addTimelineTransformer: () => () => {},
     addTimelineRenderer: () => () => {},
+    onNotificationOpen: () => () => {},
+    composers: () => [],
 
     openPanel: () => {},
     openScreen: () => {},
     openSurface: () => {},
     openSettings: () => {},
 
-    rpc: async <InputSchema extends ZodType = ZodType, OutputSchema extends ZodType = ZodType>(
-      _contract: PluginRpcContract<InputSchema, OutputSchema>,
-      _input: ZodInput<InputSchema>,
-    ): Promise<ZodOutput<OutputSchema>> =>
-      ({ providers: currentProviders }) as unknown as ZodOutput<OutputSchema>,
+    rpc: (async () => ({ providers: currentProviders })) as unknown as PluginClientContext["rpc"],
+    subscribe: (() => ({
+      ready: Promise.resolve(),
+      close: async () => {},
+    })) as unknown as PluginClientContext["subscribe"],
 
     paseo: {
       dispose: async () => {},

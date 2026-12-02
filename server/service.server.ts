@@ -234,7 +234,10 @@ function vendorRefused(document: unknown, failure: UsageHttpFailure): boolean {
   return readAtPath(document, failure.path) === failure.equals;
 }
 
-function throwIfVendorRefused(document: unknown, failure: UsageHttpFailure | undefined): void {
+export function throwIfVendorRefused(
+  document: unknown,
+  failure: UsageHttpFailure | undefined,
+): void {
   if (failure === undefined || !vendorRefused(document, failure)) return;
   const message =
     failure.messagePath === undefined ? null : readStringAtPath(document, failure.messagePath);
