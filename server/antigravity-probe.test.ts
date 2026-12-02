@@ -1,5 +1,11 @@
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import {
+  antigravityCliUserAgent,
+  AntigravityProbeError,
+  backfillMissingSessionBuckets,
   type DBusMessage,
   decodeDBusBody,
   decodeDBusMessages,
@@ -9,8 +15,10 @@ import {
   isOAuthCacheFresh,
   mapQuotaSummary,
   parseStoredCredential,
+  readStoredTokenFile,
   readTierId,
   readTierLabel,
+  resolveStoredCredentialRaw,
   runPhase,
   startDeadline,
 } from "./antigravity-probe.server";
@@ -240,6 +248,84 @@ describe("parseStoredCredential", () => {
 
   test("rejects a payload that is not JSON", () => {
     expect(parseStoredCredential("not json")).toBeNull();
+  });
+});
+
+describe("readStoredTokenFile", () => {
+  test("reads the file fallback written by `agy` under ~/.gemini/antigravity-cli", () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "ag-token-file-"));
+    try {
+      const cliDir = join(fakeHome, ".gemini", "antigravity-cli");
+      mkdirSync(cliDir, { recursive: true });
+      writeFileSync(join(cliDir, "antigravity-oauth-token"), `${STORED_CREDENTIAL}\n`, "utf8");
+      expect(readStoredTokenFile(fakeHome)).toBe(STORED_CREDENTIAL);
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+
+  test("returns null when no token file exists", () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "ag-token-empty-"));
+    try {
+      expect(readStoredTokenFile(fakeHome)).toBeNull();
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("resolveStoredCredentialRaw", () => {
+  test("prefers the keyring item when present", async () => {
+    await expect(
+      resolveStoredCredentialRaw(
+        async () => "from-keyring",
+        () => "from-file",
+      ),
+    ).resolves.toBe("from-keyring");
+  });
+
+  test("falls back to the token file when the keyring service is unavailable", async () => {
+    await expect(
+      resolveStoredCredentialRaw(
+        async () => {
+          throw new AntigravityProbeError(
+            "the keyring returned org.freedesktop.DBus.Error.ServiceUnknown for OpenSession",
+          );
+        },
+        () => STORED_CREDENTIAL,
+      ),
+    ).resolves.toBe(STORED_CREDENTIAL);
+  });
+
+  test("falls back to the token file when the keyring has no matching item", async () => {
+    await expect(
+      resolveStoredCredentialRaw(
+        async () => null,
+        () => STORED_CREDENTIAL,
+      ),
+    ).resolves.toBe(STORED_CREDENTIAL);
+  });
+
+  test("rethrows the keyring error when no fallback token file exists", async () => {
+    await expect(
+      resolveStoredCredentialRaw(
+        async () => {
+          throw new AntigravityProbeError(
+            "the keyring returned org.freedesktop.DBus.Error.ServiceUnknown for OpenSession",
+          );
+        },
+        () => null,
+      ),
+    ).rejects.toThrow("org.freedesktop.DBus.Error.ServiceUnknown");
+  });
+
+  test("reports a missing credential when both keyring and fallback file are absent", async () => {
+    await expect(
+      resolveStoredCredentialRaw(
+        async () => null,
+        () => null,
+      ),
+    ).rejects.toThrow("no stored Antigravity credential");
   });
 });
 
@@ -558,6 +644,164 @@ describe("mapQuotaSummary", () => {
     const result = mapQuotaSummary({ error: { code: 401 } }, SOURCE, FETCHED_AT);
     expect(result.buckets.every((bucket) => bucket.usedPercent === null)).toBe(true);
     expect(result.buckets).toHaveLength(4);
+  });
+});
+
+describe("backfillMissingSessionBuckets", () => {
+  test("fills missing gemini-5h from a 5-hour retrieveUserQuota sample without overwriting present 0% buckets", () => {
+    const summaryWithoutGemini = mapQuotaSummary(
+      { groups: [QUOTA_SUMMARY.groups[1]] },
+      SOURCE,
+      FETCHED_AT,
+      "Google AI Pro",
+    );
+    const modelQuota = {
+      buckets: [
+        {
+          modelId: "gemini-3-flash",
+          remainingFraction: 0.75,
+          resetTime: "2026-08-28T22:15:00Z",
+        },
+        {
+          modelId: "gemini-4-hydrogen-sonar",
+          remainingFraction: 0.72,
+          resetTime: "2026-08-28T22:15:00Z",
+        },
+        {
+          modelId: "claude-opus-5-5-high",
+          remainingFraction: 0.5,
+          resetTime: "2026-08-28T22:50:00Z",
+        },
+      ],
+    };
+
+    const filled = backfillMissingSessionBuckets(summaryWithoutGemini, modelQuota);
+    expect(filled.buckets[0]).toMatchObject({
+      id: "gemini-5h",
+      group: "Gemini Models · Google AI Pro",
+      resetsAt: "2026-08-28T22:15:00Z",
+    });
+    expect(filled.buckets[0]?.usedPercent).toBeCloseTo(28, 5);
+    expect(filled.buckets[1]?.usedPercent).toBeNull();
+    // 3p-5h was explicitly reported as 0% in the summary and must not be overwritten.
+    expect(filled.buckets[2]?.usedPercent).toBe(0);
+    expect(filled.buckets[2]?.resetsAt).toBe("2026-08-28T22:51:48Z");
+  });
+
+  test("never overwrites a refreshed or low 5-hour summary bucket with binding weekly per-model quota", () => {
+    const summaryAfter5hReset = mapQuotaSummary(
+      {
+        groups: [
+          {
+            displayName: "Gemini Models",
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                window: "weekly",
+                resetTime: "2026-09-01T17:14:52Z",
+                remainingFraction: 0.1258,
+              },
+              {
+                bucketId: "gemini-5h",
+                window: "5h",
+                resetTime: "2026-08-28T22:58:00Z",
+                remainingFraction: 0.9775,
+              },
+            ],
+          },
+          {
+            displayName: "Claude and GPT models",
+            buckets: [
+              {
+                bucketId: "3p-weekly",
+                window: "weekly",
+                resetTime: "2026-09-02T01:53:15Z",
+                remainingFraction: 0.5,
+              },
+              {
+                bucketId: "3p-5h",
+                window: "5h",
+                remainingFraction: 1,
+              },
+            ],
+          },
+        ],
+      },
+      SOURCE,
+      FETCHED_AT,
+      "Google AI Pro",
+    );
+    const weeklyBoundModelQuota = {
+      buckets: [
+        {
+          modelId: "gemini-4-neon-medium",
+          remainingFraction: 0.1258,
+          resetTime: "2026-09-01T17:14:52Z",
+        },
+        {
+          modelId: "claude-opus-5-5-high",
+          remainingFraction: 0.5,
+          resetTime: "2026-09-02T01:53:15Z",
+        },
+      ],
+    };
+
+    const merged = backfillMissingSessionBuckets(summaryAfter5hReset, weeklyBoundModelQuota);
+    expect(merged.buckets[0]?.usedPercent).toBeCloseTo(2.25, 5);
+    expect(merged.buckets[0]?.resetsAt).toBe("2026-08-28T22:58:00Z");
+    expect(merged.buckets[2]?.usedPercent).toBe(0);
+    expect(merged.buckets[2]?.resetsAt).toBeNull();
+  });
+
+  test("ignores weekly per-model entries (>5h reset) even when gemini-5h is missing from summary", () => {
+    const summaryMissing5h = mapQuotaSummary(
+      {
+        groups: [
+          {
+            displayName: "Gemini Models",
+            buckets: [
+              {
+                bucketId: "gemini-weekly",
+                window: "weekly",
+                resetTime: "2026-09-01T17:14:52Z",
+                remainingFraction: 0.1258,
+              },
+            ],
+          },
+        ],
+      },
+      SOURCE,
+      FETCHED_AT,
+      "Google AI Pro",
+    );
+    const weeklyBoundModelQuota = {
+      buckets: [
+        {
+          modelId: "gemini-4-neon-medium",
+          remainingFraction: 0.1258,
+          resetTime: "2026-09-01T17:14:52Z",
+        },
+      ],
+    };
+
+    const merged = backfillMissingSessionBuckets(summaryMissing5h, weeklyBoundModelQuota);
+    expect(merged.buckets[0]?.usedPercent).toBeNull();
+    expect(merged.buckets[0]?.resetsAt).toBeNull();
+  });
+
+  test("returns the summary unchanged when retrieveUserQuota has no usable buckets", () => {
+    const summary = mapQuotaSummary({ groups: [QUOTA_SUMMARY.groups[1]] }, SOURCE, FETCHED_AT);
+    expect(backfillMissingSessionBuckets(summary, null)).toEqual(summary);
+    expect(backfillMissingSessionBuckets(summary, { buckets: [] })).toEqual(summary);
+  });
+});
+
+describe("antigravityCliUserAgent", () => {
+  test("formats Go os_type and arch identifiers expected by daily-cloudcode-pa", () => {
+    expect(antigravityCliUserAgent("linux", "x64")).toMatch(
+      /^antigravity\/cli\/\d+\.\d+\.\d+ \(aidev_client; os_type=linux; arch=amd64; auth_method=consumer\)$/,
+    );
+    expect(antigravityCliUserAgent("win32", "arm64")).toContain("os_type=windows; arch=arm64;");
   });
 });
 
