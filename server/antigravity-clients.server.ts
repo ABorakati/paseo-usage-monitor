@@ -3,7 +3,7 @@
  * conversation stores the app, the `agy` CLI and the ACP bridge each write.
  *
  * This exists because the vendor's quota route answers for one ledger only.
- * `retrieveUserQuotaSummary` reports the consumer Antigravity plan, so traffic
+ * `agy -p /usage` reports the consumer Antigravity plan, so traffic
  * that runs under a user's own Cloud project — which is how Paseo reaches the
  * model — leaves those buckets reading full. A card that only mirrored them
  * would say 0% to somebody who spent the day in Antigravity.

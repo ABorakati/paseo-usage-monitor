@@ -289,9 +289,9 @@ export function createNodeAntigravityUsageAdapters(): AntigravityUsageAdapters {
 }
 
 /**
- * The quota probe still decides whether this provider is healthy: a keyring
- * with no Antigravity credential is a real failure and has to read as one. The
- * local rows ride along with it rather than replacing it.
+ * The quota probe still decides whether this provider is healthy: an unsigned-in
+ * or missing `agy` CLI is a real failure and has to read as one. The local rows
+ * ride along with it rather than replacing it.
  */
 export async function probeAntigravityUsage(): Promise<AntigravityUsage> {
   const quota = await probeAntigravityQuota();

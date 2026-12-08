@@ -31,7 +31,7 @@ If your provider is not in the table below, read [What is not supported, and why
 | `opencode-go`                   | Subscription | Rolling 5-hour, weekly and monthly usage                      | `GET https://opencode.ai/zen/go/v1/usage`                                        | `apiKey`           | `OPENCODE_API_KEY`                                                                                                          |
 | `chutes`                        | Subscription | Rolling requests and monthly credits                          | `GET https://api.chutes.ai/users/me/subscription_usage`                          | `apiKey`           | `CHUTES_API_KEY`                                                                                                            |
 | `zenmux`                        | Subscription | Rolling 5-hour and 7-day flow quotas                          | `GET https://zenmux.ai/api/v1/management/subscription/detail`                    | `apiKey`           | `ZENMUX_MANAGEMENT_API_KEY`                                                                                                 |
-| `antigravity`                   | Subscription | Per-family session and weekly quotas                          | Probe (`probe: "antigravity"`)                                                   | —                  | The user's own OAuth entry in the OS keyring                                                                                |
+| `antigravity`                   | Subscription | Per-family session and weekly quotas                          | Probe (`probe: "antigravity"`)                                                   | —                  | The local `agy` CLI sign-in (`agy -p /usage --output-format json`)                                                          |
 | `deepseek`                      | Balance      | Prepaid balance and granted credit                            | `GET https://api.deepseek.com/user/balance`                                      | `apiKey`           | `DEEPSEEK_API_KEY`                                                                                                          |
 | `moonshot`                      | Balance      | Platform balance, USD                                         | `GET https://api.moonshot.ai/v1/users/me/balance`                                | `apiKey`           | `MOONSHOT_API_KEY`                                                                                                          |
 | `moonshot-cn`                   | Balance      | Platform balance, domestic host                               | `GET https://api.moonshot.cn/v1/users/me/balance`                                | `apiKey`           | `MOONSHOT_API_KEY`                                                                                                          |
@@ -159,7 +159,7 @@ Two shared pools, each with a rolling 5-hour and a weekly window. That is exactl
 
 ### The quota bars are one ledger, not all of your usage
 
-`retrieveUserQuotaSummary` answers for the **consumer Antigravity plan**. A request that runs under your own Cloud project is billed elsewhere and never decrements those buckets, and that is exactly how Paseo reaches the model: the `google-antigravity` credential omp stores carries a `projectId`, so its traffic is on the standard-tier path.
+`agy -p /usage` answers for the **consumer Antigravity plan**. A request that runs under your own Cloud project is billed elsewhere and never decrements those buckets, and that is exactly how Paseo reaches the model: the `google-antigravity` credential omp stores carries a `projectId`, so its traffic is on the standard-tier path.
 
 Measured here, with both credentials on the same Google account: `gemini-weekly` held `0.7627758` remaining at 18:50Z and the identical figure at 19:45Z, across 465 requests and 75M tokens of Paseo traffic. `gemini-5h` read `remainingFraction: 1` throughout. The bars were right; they were answering a different question.
 
@@ -176,12 +176,6 @@ So the card leads with the rolling five hours every Antigravity client on this m
 `Every client` leads with the five-hour figure because that is the window the vendor meters and the pool is shared: at a glance what matters is the total inside the window, not which tool spent it. Requests come before tokens, since a request is the unit the plans are counted in. That headline row is stated even at zero — "nothing in the last five hours" is an answer, while a missing row reads as a broken reader.
 
 Everything under the headline is suppressed when empty, and a window only one client touched is not broken down at all, because the breakdown row would repeat the headline. With one active client there is no total: that client becomes the headline. Spend appears only where the log priced itself; a combined spend is withheld while any client reports none, and the clients that do price themselves then say so individually.
-
-### The plan is named beside the pool
-
-Each pool group carries the plan the login is on, read from `v1internal:loadCodeAssist` on the same probe: **Gemini Models · Free tier**, or **· Google AI Pro** on a paid login. It is there because the plan decides whether a bucket can move at all. Google refreshes the five-hour window on the paid plans only; a free-tier login reports `remainingFraction: 1` on `gemini-5h` no matter how much it spends, and meters the weekly bucket alone. So a flat session bar under **Free tier** is not a broken reader: it is a plan that never populates that bucket.
-
-A paid subscription bought on a different Google account does not change what this login reports. If the session bar is flat and the plan reads **Free tier** while you pay for AI Pro, the plan is not attached to the account Antigravity is signed in as: sign in again with that account and the bar starts moving. The tier lookup is best-effort and never fails the provider; a failed lookup leaves the group unlabelled.
 
 ### Giving the request rows a bar
 
@@ -204,18 +198,15 @@ Only stores touched inside the window are opened, and each is walked newest-firs
 
 ### How it works
 
-You should know this before enabling it, so you can judge it yourself. Google publishes no Antigravity quota API. The probe:
+Google publishes no Antigravity quota HTTP API, so the probe delegates directly to the official `agy` CLI using your existing sign-in:
 
-1. Reads your own Antigravity OAuth credential from the OS keyring — a Secret Service item over D-Bus on Linux, the equivalent Keychain generic password on macOS (service `gemini`, account `antigravity`). It never writes to that item.
-2. Obtains Antigravity's OAuth client id and secret by scanning the installed `agy` binary, rather than hardcoding them, so the plugin ships no vendor secret and follows whatever your install has.
-3. Refreshes the access token against `https://oauth2.googleapis.com/token`, because a stored token lasts an hour and is usually stale. The refresh returns no new refresh token, so your stored credential is left exactly as Antigravity wrote it.
-4. POSTs to `https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary` — an undocumented Cloud Code endpoint — with that token.
-
-The method was derived from ClaudeBar's probe. ClaudeBar's _primary_ path is different: a Connect-protocol call to a running Antigravity `language_server` over loopback, authenticated with a CSRF token scraped from the process command line. That path found nothing here, because no Antigravity IDE or language server runs on this machine, so this plugin does not implement it and uses the keyring route above instead.
+1. Locates the `agy` binary (`ANTIGRAVITY_AGY_PATH`, `~/.local/bin/agy`, `/usr/local/bin/agy`, `/opt/homebrew/bin/agy`, or `PATH`).
+2. Runs `agy -p /usage --output-format json` with your current environment (18s timeout). This starts no model turn and uses no model quota, while keeping authentication entirely inside `agy` — the plugin never reads your OS keyring, never scans the binary for OAuth secrets, and never calls Google endpoints directly.
+3. Maps the returned groups and buckets (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`, plus any additional buckets) onto the card's fixed bucket list, hiding Unix-epoch reset timestamps for untouched windows.
 
 ### The risks
 
-This impersonates the Antigravity client rather than using a published API. Concretely: it may violate Google's terms of service, it can break without notice, and it touches both your OS keyring and a vendor binary on disk. Those are real costs, not theoretical ones.
+The `agy -p /usage --output-format json` output schema is not a formally versioned public API and may change without notice across CLI upgrades. Note also that each `agy -p /usage` call refreshes your quota on Google's backend, and API-key sign-in (`GEMINI_API_KEY`) has no subscription quota to report.
 
 So it is opt-in, it stays flagged `unverified`, and the flag is shown on the card. **If you are not comfortable with the above, do not enable it** — and if you enabled it and changed your mind, remove it with one click in the [Usage providers](../README.md#editing-providers-from-the-app) surface.
 
