@@ -53,7 +53,9 @@ import { clampPercent, UsageMeter, usageTone } from "./meter.client";
 import {
   composerPillId,
   type ComposerPillEntry,
+  directedPercent,
   matchesPillSelection,
+  pillHeadline,
   type PillMetrics,
   pillMetrics,
   type ResolvedPillSettings,
@@ -329,6 +331,7 @@ function findProvider(
 function PillCard({
   provider,
   metrics,
+  value,
   styles,
   tone,
   theme,
@@ -337,6 +340,7 @@ function PillCard({
 }: {
   provider: UsageProviderSnapshot;
   metrics: PillMetrics | null;
+  value: ResolvedPillSettings["value"];
   styles: PillStyles;
   tone: string;
   theme: PluginTheme;
@@ -350,12 +354,7 @@ function PillCard({
     provider.authRefreshCommand ?? "",
     provider.label,
   );
-  const headline = useMemo(() => {
-    if (metrics === null || metrics.readout === null) {
-      return null;
-    }
-    return metrics.percentUsed === null ? metrics.readout : `${metrics.readout} used`;
-  }, [metrics]);
+  const headline = metrics === null ? null : pillHeadline(metrics, value);
   const amounts = useMemo(
     () => (metrics === null ? null : trackedAmounts(provider, metrics)),
     [metrics, provider],
@@ -363,8 +362,8 @@ function PillCard({
   const resets = formatWhenHint("Resets", metrics?.resetsAt ?? null, now);
   const updated = formatUpdatedLabel(provider.fetchedAt, now, isShowingStaleReadings(provider));
   const others = useMemo(
-    () => usageWindowRows(provider.readings, trackedReadingId(provider, metrics)),
-    [metrics, provider],
+    () => usageWindowRows(provider.readings, trackedReadingId(provider, metrics), value),
+    [metrics, provider, value],
   );
   const headlineStyle = useMemo(() => [styles.cardHeadline, { color: tone }], [styles, tone]);
   const trackedWindow = useMemo(() => trackedReadingWindow(provider, metrics), [metrics, provider]);
@@ -407,7 +406,7 @@ function PillCard({
           <UsageMeter
             percentUsed={metrics.percentUsed ?? 0}
             percentFilled={metrics.percentFilled}
-            pacePercent={quotaPacePercent(trackedWindow, now)}
+            pacePercent={directedPercent(quotaPacePercent(trackedWindow, now), value)}
             style={CARD_METER_STYLE}
             trackColor={theme.colors.surface0}
             theme={theme}
@@ -468,7 +467,7 @@ function PillCard({
                 <UsageMeter
                   percentUsed={row.percentUsed ?? 0}
                   percentFilled={row.percentFilled}
-                  pacePercent={quotaPacePercent(row.window, now)}
+                  pacePercent={directedPercent(quotaPacePercent(row.window, now), value)}
                   style={CARD_METER_STYLE}
                   trackColor={theme.colors.surface0}
                   theme={theme}
@@ -892,6 +891,7 @@ export function pillContentFor(providerId: string): ComponentType<PluginButtonCo
       <PillCard
         provider={provider}
         metrics={metrics}
+        value={settings?.value ?? "used"}
         styles={styles}
         tone={tone}
         theme={theme}

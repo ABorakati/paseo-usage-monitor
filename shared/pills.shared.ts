@@ -373,15 +373,23 @@ function readoutText(
   return amountText(reading, settings);
 }
 
+/**
+ * Turns a consumed or elapsed share into the direction a gauge reads. The fill
+ * and the pace marker both go through here, so they stay comparable.
+ */
+export function directedPercent(
+  percent: number | null,
+  value: ResolvedPillSettings["value"],
+): number | null {
+  return percent === null || value === "used" ? percent : 100 - percent;
+}
+
 export function pillMetrics(
   reading: UsagePillReading,
   settings: ResolvedPillSettings,
 ): PillMetrics {
   const percentUsed = readingPercentUsed(reading);
-  let percentFilled: number | null = null;
-  if (percentUsed !== null) {
-    percentFilled = settings.value === "used" ? percentUsed : 100 - percentUsed;
-  }
+  const percentFilled = directedPercent(percentUsed, settings.value);
   const window = reading.kind === "quota" ? reading.window : null;
   return {
     percentUsed,
@@ -391,6 +399,17 @@ export function pillMetrics(
     windowLabel: window?.label ?? null,
     resetsAt: window?.resetsAt ?? null,
   };
+}
+
+/** The card's main figure, named for the side of the reading it states. */
+export function pillHeadline(
+  metrics: PillMetrics,
+  value: ResolvedPillSettings["value"],
+): string | null {
+  if (metrics.readout === null || metrics.percentUsed === null) {
+    return metrics.readout;
+  }
+  return `${metrics.readout} ${value === "used" ? "used" : "left"}`;
 }
 
 export interface UsageWindowRow {
@@ -420,9 +439,10 @@ const BALANCE_ROW_SETTINGS: ResolvedPillSettings = {
 
 /**
  * The windows a card lists beneath its headline, one row each, skipping the
- * one the headline already states. A quota reads as consumption because that
- * is what runs out; a balance reads as what is left, because "75% used" of a
- * credit account buries the number that matters.
+ * one the headline already states. A quota follows the headline's direction, so
+ * one card never mixes the two; a balance always reads as what is left, because
+ * "75% used" of a credit account buries the number that matters. A quota that
+ * publishes only its consumption states that instead of dropping out.
  *
  * A row is named from its reading, not from its window. Claude scopes a second
  * weekly allowance to one model and calls both windows "Weekly", so naming by
@@ -431,19 +451,25 @@ const BALANCE_ROW_SETTINGS: ResolvedPillSettings = {
 export function usageWindowRows(
   readings: readonly UsageReading[],
   skipReadingId: string | null,
+  value: ResolvedPillSettings["value"] = "used",
 ): UsageWindowRow[] {
   const rows: UsageWindowRow[] = [];
   for (const reading of readings) {
     if (reading.id === skipReadingId || !isPillReading(reading)) {
       continue;
     }
-    const settings = reading.kind === "balance" ? BALANCE_ROW_SETTINGS : QUOTA_ROW_SETTINGS;
-    const metrics = pillMetrics(reading, settings);
+    let settings =
+      reading.kind === "balance" ? BALANCE_ROW_SETTINGS : { ...QUOTA_ROW_SETTINGS, value };
+    let metrics = pillMetrics(reading, settings);
+    if (metrics.readout === null && reading.kind === "quota") {
+      settings = QUOTA_ROW_SETTINGS;
+      metrics = pillMetrics(reading, settings);
+    }
     if (metrics.readout === null) {
       continue;
     }
     const suffix =
-      reading.kind === "balance" ? " left" : metrics.percentUsed === null ? "" : " used";
+      settings.value === "remaining" ? " left" : metrics.percentUsed === null ? "" : " used";
     rows.push({
       id: reading.id,
       name: reading.label.trim() === "" ? (metrics.windowLabel ?? reading.id) : reading.label,
