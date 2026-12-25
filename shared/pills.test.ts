@@ -18,6 +18,8 @@ import {
   resolvePillSettings,
   selectComposerPills,
   selectPillReading,
+  directedPercent,
+  pillHeadline,
   usageWindowRows,
 } from "./pills.shared";
 
@@ -778,5 +780,41 @@ describe("usageWindowRows", () => {
     const blank = quota({ id: "blank", percent: null, used: null, limit: null, remaining: null });
 
     expect(usageWindowRows([blank], null)).toEqual([]);
+  });
+});
+
+describe("used and remaining direction", () => {
+  function headline(value: "used" | "remaining", reading = quota({ percent: 18 })) {
+    const resolved = resolvePillSettings({ pill: pill({ value }) });
+    if (resolved === null) throw new Error("pill settings did not resolve");
+    return pillHeadline(pillMetrics(reading, resolved), value);
+  }
+
+  test("the headline names the side its number states", () => {
+    expect(headline("used")).toBe("18% used");
+    expect(headline("remaining")).toBe("82% left");
+  });
+
+  test("a headline with no percentage keeps its bare amount", () => {
+    const uncapped = quota({ percent: null, used: 1200, limit: null, remaining: null });
+    expect(headline("used", uncapped)).not.toMatch(/used|left/);
+  });
+
+  test("the lower rows follow the same direction as the headline", () => {
+    const [row] = usageWindowRows([quota({ id: "weekly", percent: 5 })], null, "remaining");
+    expect(row).toMatchObject({ readout: "95% left", percentUsed: 5, percentFilled: 95 });
+  });
+
+  test("a row that knows only its consumption stays visible when showing what is left", () => {
+    const uncapped = quota({ percent: null, used: 1200, limit: null, remaining: null });
+    const usedRows = usageWindowRows([uncapped], null, "used");
+    expect(usedRows).toHaveLength(1);
+    expect(usageWindowRows([uncapped], null, "remaining")).toEqual(usedRows);
+  });
+
+  test("a pace marker flips together with the fill", () => {
+    expect(directedPercent(63, "used")).toBe(63);
+    expect(directedPercent(63, "remaining")).toBe(37);
+    expect(directedPercent(null, "remaining")).toBeNull();
   });
 });
